@@ -1,0 +1,10 @@
+.DS_Store
+experiments/offchain/bench
+experiments/offchain/bench.exe
+experiments/offchain/*.csv
+experiments/offchain/*.pdf
+experiments/offchain/*.png
+experiments/throughput-figures/*.pdf
+experiments/onchain/node_modules/
+experiments/onchain/artifacts/
+experiments/onchain/cache/

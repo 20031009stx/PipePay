@@ -1,0 +1,5 @@
+scheme,recharge_time_s,cumulative_before_recharge,cumulative_final,generated,accepted,invalid,initial_balance,recharge_amount,amount_min,amount_max,credit_receiver
+Concurrency,30.000,21500,121500,400000,121500,278500,100,2400,3,5,true
+HyperPay,30.000,289819,389812,400000,389812,9201,100,2400,3,5,true
+PayHub,30.000,14909,114929,400000,114929,284084,100,2400,3,5,true
+ScutumPay,30.000,280076,381952,400000,381952,17070,100,2400,3,5,true
