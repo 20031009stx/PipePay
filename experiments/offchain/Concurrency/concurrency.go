@@ -7,10 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"sort"
-	"src/Utils"
 	"src/benchload"
 	"sync"
 	"sync/atomic"
@@ -178,6 +178,24 @@ func addTxLatencyStat(epoch int, duration time.Duration) {
 	statsMu.Unlock()
 }
 
+func meanLatencyMillis(numbers []int64) float64 {
+	mean := 0.0
+	for _, number := range numbers {
+		mean += float64(number)
+	}
+	return mean / float64(len(numbers))
+}
+
+func latencyStdDevMillis(numbers []int64) float64 {
+	mean := meanLatencyMillis(numbers)
+	total := 0.0
+	for _, number := range numbers {
+		total += math.Pow(float64(number)-mean, 2)
+	}
+	variance := total / float64(len(numbers)-1)
+	return math.Sqrt(variance)
+}
+
 func printAndClearStat(epoch int) {
 	statsMu.Lock()
 	st := statsByEpoch[epoch]
@@ -211,8 +229,8 @@ func printAndClearStat(epoch int) {
 		msgEfficiency,
 		dataEfficiency,
 		txCount,
-		Utils.Mean(latencies),
-		Utils.StdDev(latencies),
+		meanLatencyMillis(latencies),
+		latencyStdDevMillis(latencies),
 	)
 }
 
@@ -364,6 +382,21 @@ func (node *Node) getRandomNode(leaderId int) int {
 	}
 }
 
+func simulateNetworkDelay(bytes int) {
+	networkDelayMs := 100 + rand.Intn(40) - 20
+	time.Sleep(time.Duration(networkDelayMs) * time.Millisecond)
+	time.Sleep(time.Duration(float64(bytes)/2.5) * time.Microsecond)
+}
+
+func modeledBytes(msg interface{}) int {
+	msgBytes, err := json.Marshal(msg)
+	if err != nil {
+		fmt.Println("countBytes error: ", err.Error())
+		os.Exit(1)
+	}
+	return len(msgBytes)
+}
+
 // senderTx 修改：检查本地已结算余额，避免透支
 func (node *Node) senderTx(ctx context.Context, epoch int, leaderId int, txStartTime time.Time) {
 	amount := 1
@@ -382,8 +415,8 @@ func (node *Node) senderTx(ctx context.Context, epoch int, leaderId int, txStart
 		startTime: txStartTime,
 	}
 	tx.SenderSig = node.sign(tx)
-	bytes := Utils.CountBytes(tx)
-	Utils.NetworkDelay(bytes)
+	bytes := modeledBytes(tx)
+	simulateNetworkDelay(bytes)
 
 	select {
 	case <-ctx.Done():
@@ -395,8 +428,8 @@ func (node *Node) senderTx(ctx context.Context, epoch int, leaderId int, txStart
 
 func (node *Node) receiverTx(tx Tx) {
 	tx.ReceiverSig = node.sign(tx)
-	bytes := Utils.CountBytes(tx)
-	Utils.NetworkDelay(bytes)
+	bytes := modeledBytes(tx)
+	simulateNetworkDelay(bytes)
 
 	select {
 	case nodesMap[tx.txinfo.Sender].txReplyChan <- tx:
@@ -445,8 +478,8 @@ func (node *Node) leaderTx(ctx context.Context, epoch int, leaderID int) {
 	copy(txs, all[startIdx:])
 	node.recvMu.Unlock()
 
-	bytes := Utils.CountBytes(txs)
-	Utils.NetworkDelay(bytes)
+	bytes := modeledBytes(txs)
+	simulateNetworkDelay(bytes)
 
 	select {
 	case <-ctx.Done():
@@ -698,20 +731,20 @@ type TxIdSig struct {
 }
 
 func (node *Node) startTradingPhase(start TradeStart) {
-	Utils.NetworkDelay(0)
+	simulateNetworkDelay(0)
 	node.tradingPhaseChan <- start
 }
 
 func (node *Node) deliverNewStateDirect(to int, newState State, consensusEpoch int) {
-	bytes := Utils.CountBytes(newState)
-	Utils.NetworkDelay(bytes)
+	bytes := modeledBytes(newState)
+	simulateNetworkDelay(bytes)
 	nodesMap[to].setState(newState)
 	addConsensusStat(consensusEpoch, 1, bytes)
 }
 
 func (node *Node) sendNewState(ctx context.Context, to int, newState State, consensusEpoch int) {
-	bytes := Utils.CountBytes(newState)
-	Utils.NetworkDelay(bytes)
+	bytes := modeledBytes(newState)
+	simulateNetworkDelay(bytes)
 	select {
 	case <-ctx.Done():
 		return
