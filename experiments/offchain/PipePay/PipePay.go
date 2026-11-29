@@ -1,4 +1,4 @@
-package Concurrency
+package pipepay
 
 import (
 	"context"
@@ -10,12 +10,12 @@ import (
 	"math/rand"
 	"os"
 	"sort"
-	"src/benchload"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/crypto"
+	"../benchload"
+	"../gethshim/crypto"
 )
 
 var numNode int
@@ -683,7 +683,7 @@ func Run(n, e int) {
 }
 
 func RunWithTarget(n, e int) {
-	fmt.Println("Concurrency")
+	fmt.Println("PipePay")
 
 	numNode = n
 	initBalance = 1000000
@@ -793,7 +793,7 @@ func RunWithDist(n, e int, distType string) {
 }
 
 func RunBenchmark(n, e int, totalTxPerEpoch int, epochs int, distType string, seed int64) benchload.Result {
-	fmt.Println("Concurrency benchmark", distType)
+	fmt.Println("PipePay benchmark", distType)
 
 	numNode = n
 	tradingPhaseSecond = e
@@ -869,7 +869,7 @@ func RunBenchmark(n, e int, totalTxPerEpoch int, epochs int, distType string, se
 	}
 	_ = startedEpochs
 
-	res := benchload.Aggregate("Concurrency", distType, n, e, totalTxPerEpoch, benchEpochs)
+	res := benchload.Aggregate("PipePay", distType, n, e, totalTxPerEpoch, benchEpochs)
 	fmt.Printf("bench avg tps: %.2f, avg finished: %.2f\n", res.AvgTPS, res.AvgFinished)
 	return res
 }
