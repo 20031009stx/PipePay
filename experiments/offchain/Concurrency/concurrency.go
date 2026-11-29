@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math"
 	"math/rand"
 	"os"
 	"sort"
@@ -35,20 +34,6 @@ var tradingPhaseSecond int
 
 const totalEpochToRun = 10
 
-type Stat struct {
-	tradingPhaseMsgCount   int
-	tradingPhaseDataSize   int
-	consensusPhaseMsgCount int
-	consensusPhaseDataSize int
-
-	txCount    int64
-	txLatency  []int64
-	txDuration int64
-}
-
-var statsMu sync.Mutex
-var statsByEpoch map[int]*Stat
-
 type txinfo struct {
 	Epoch    int
 	Sender   int
@@ -61,9 +46,6 @@ type Tx struct {
 	LeaderSig   string
 	SenderSig   string
 	ReceiverSig string
-
-	startTime time.Time
-	duration  time.Duration
 }
 
 type TradeStart struct {
@@ -143,97 +125,6 @@ func nextLeaderAfterEpoch(epoch int) int {
 	return leaderForEpoch(epoch + 1)
 }
 
-func getOrCreateStat(epoch int) *Stat {
-	st, ok := statsByEpoch[epoch]
-	if !ok {
-		st = &Stat{txLatency: make([]int64, 0)}
-		statsByEpoch[epoch] = st
-	}
-	return st
-}
-
-func addTradingStat(epoch int, msgCount int, dataSize int) {
-	statsMu.Lock()
-	st := getOrCreateStat(epoch)
-	st.tradingPhaseMsgCount += msgCount
-	st.tradingPhaseDataSize += dataSize
-	statsMu.Unlock()
-}
-
-func addConsensusStat(epoch int, msgCount int, dataSize int) {
-	statsMu.Lock()
-	st := getOrCreateStat(epoch)
-	st.consensusPhaseMsgCount += msgCount
-	st.consensusPhaseDataSize += dataSize
-	statsMu.Unlock()
-}
-
-func addTxLatencyStat(epoch int, duration time.Duration) {
-	ms := duration.Milliseconds()
-	statsMu.Lock()
-	st := getOrCreateStat(epoch)
-	st.txCount++
-	st.txDuration += ms
-	st.txLatency = append(st.txLatency, ms)
-	statsMu.Unlock()
-}
-
-func meanLatencyMillis(numbers []int64) float64 {
-	mean := 0.0
-	for _, number := range numbers {
-		mean += float64(number)
-	}
-	return mean / float64(len(numbers))
-}
-
-func latencyStdDevMillis(numbers []int64) float64 {
-	mean := meanLatencyMillis(numbers)
-	total := 0.0
-	for _, number := range numbers {
-		total += math.Pow(float64(number)-mean, 2)
-	}
-	variance := total / float64(len(numbers)-1)
-	return math.Sqrt(variance)
-}
-
-func printAndClearStat(epoch int) {
-	statsMu.Lock()
-	st := statsByEpoch[epoch]
-	if st == nil {
-		fmt.Printf("\nepoch: %v\nno stat collected\n", epoch)
-		statsMu.Unlock()
-		return
-	}
-
-	tradeMsg := st.tradingPhaseMsgCount
-	consMsg := st.consensusPhaseMsgCount
-	tradeData := st.tradingPhaseDataSize
-	consData := st.consensusPhaseDataSize
-
-	msgEfficiency := 0.0
-	if tradeMsg+consMsg > 0 {
-		msgEfficiency = float64(tradeMsg) / float64(tradeMsg+consMsg)
-	}
-	dataEfficiency := 0.0
-	if tradeData+consData > 0 {
-		dataEfficiency = float64(tradeData) / float64(tradeData+consData)
-	}
-
-	txCount := st.txCount
-	latencies := append([]int64(nil), st.txLatency...)
-	delete(statsByEpoch, epoch)
-	statsMu.Unlock()
-
-	fmt.Printf("\nepoch: %v\nmsgEfficiency: %f, dataEfficiency: %f\ntxCount: %v, txLatency: %v, stdDev: %v\n",
-		epoch,
-		msgEfficiency,
-		dataEfficiency,
-		txCount,
-		meanLatencyMillis(latencies),
-		latencyStdDevMillis(latencies),
-	)
-}
-
 func (node *Node) setState(newState State) {
 	node.stateMu.Lock()
 	// Ignore stale state messages. In the pipelined design, delayed broadcasts from
@@ -309,9 +200,8 @@ func (node *Node) incomingTxLoop() {
 }
 
 func (node *Node) replyLoop() {
-	for txReply := range node.txReplyChan {
-		txReply.duration = time.Since(txReply.startTime)
-		addTxLatencyStat(txReply.txinfo.Epoch, txReply.duration)
+	// Drain countersigned replies so receivers can continue to settlement.
+	for range node.txReplyChan {
 	}
 }
 
@@ -347,8 +237,7 @@ func (node *Node) startEpochTrading(start TradeStart) {
 			if !ok {
 				goto FINAL_SUBMIT
 			}
-			txStartTime := time.Now()
-			go node.senderTx(ctx, start.Epoch, start.LeaderId, txStartTime)
+			go node.senderTx(ctx, start.Epoch, start.LeaderId)
 		}
 	}
 
@@ -382,23 +271,8 @@ func (node *Node) getRandomNode(leaderId int) int {
 	}
 }
 
-func simulateNetworkDelay(bytes int) {
-	networkDelayMs := 100 + rand.Intn(40) - 20
-	time.Sleep(time.Duration(networkDelayMs) * time.Millisecond)
-	time.Sleep(time.Duration(float64(bytes)/2.5) * time.Microsecond)
-}
-
-func modeledBytes(msg interface{}) int {
-	msgBytes, err := json.Marshal(msg)
-	if err != nil {
-		fmt.Println("countBytes error: ", err.Error())
-		os.Exit(1)
-	}
-	return len(msgBytes)
-}
-
 // senderTx 修改：检查本地已结算余额，避免透支
-func (node *Node) senderTx(ctx context.Context, epoch int, leaderId int, txStartTime time.Time) {
+func (node *Node) senderTx(ctx context.Context, epoch int, leaderId int) {
 	amount := 1
 	// 只能使用已结算的余额（node.balance 在上一个 epoch 结束时更新）
 	if node.balance < amount {
@@ -410,41 +284,23 @@ func (node *Node) senderTx(ctx context.Context, epoch int, leaderId int, txStart
 		Receiver: node.getRandomNode(leaderId),
 		Amount:   amount,
 	}
-	tx := Tx{
-		txinfo:    txinfomation,
-		startTime: txStartTime,
-	}
+	tx := Tx{txinfo: txinfomation}
 	tx.SenderSig = node.sign(tx)
-	bytes := modeledBytes(tx)
-	simulateNetworkDelay(bytes)
 
 	select {
 	case <-ctx.Done():
 		return
 	case nodesMap[tx.txinfo.Receiver].txChan <- tx:
-		addTradingStat(epoch, 1, bytes)
 	}
 }
 
 func (node *Node) receiverTx(tx Tx) {
 	tx.ReceiverSig = node.sign(tx)
-	bytes := modeledBytes(tx)
-	simulateNetworkDelay(bytes)
+	nodesMap[tx.txinfo.Sender].txReplyChan <- tx
 
-	select {
-	case nodesMap[tx.txinfo.Sender].txReplyChan <- tx:
-		addTradingStat(tx.txinfo.Epoch, 1, bytes)
-		node.recvMu.Lock()
-		node.recvByEpoch[tx.txinfo.Epoch] = append(node.recvByEpoch[tx.txinfo.Epoch], tx)
-		node.recvMu.Unlock()
-	default:
-		// If the sender's reply channel is temporarily full, block instead of dropping the transaction.
-		nodesMap[tx.txinfo.Sender].txReplyChan <- tx
-		addTradingStat(tx.txinfo.Epoch, 1, bytes)
-		node.recvMu.Lock()
-		node.recvByEpoch[tx.txinfo.Epoch] = append(node.recvByEpoch[tx.txinfo.Epoch], tx)
-		node.recvMu.Unlock()
-	}
+	node.recvMu.Lock()
+	node.recvByEpoch[tx.txinfo.Epoch] = append(node.recvByEpoch[tx.txinfo.Epoch], tx)
+	node.recvMu.Unlock()
 }
 
 func (node *Node) getSubmitMu(epoch int) *sync.Mutex {
@@ -477,9 +333,6 @@ func (node *Node) leaderTx(ctx context.Context, epoch int, leaderID int) {
 	txs := make([]Tx, len(all[startIdx:]))
 	copy(txs, all[startIdx:])
 	node.recvMu.Unlock()
-
-	bytes := modeledBytes(txs)
-	simulateNetworkDelay(bytes)
 
 	select {
 	case <-ctx.Done():
@@ -708,7 +561,7 @@ SEAL:
 	node.setState(newState)
 
 	// The next leader must see the new state before it seals its own epoch.
-	node.deliverNewStateDirect(newState.LeaderId, newState, epoch)
+	nodesMap[newState.LeaderId].setState(newState)
 
 	// Other nodes can receive state asynchronously. This preserves pipeline
 	// parallelism while keeping the next leader on the critical path safe.
@@ -716,10 +569,8 @@ SEAL:
 		if nodeId == node.id || nodeId == newState.LeaderId {
 			continue
 		}
-		go node.sendNewState(context.TODO(), nodeId, newState, epoch)
+		go node.sendNewState(context.TODO(), nodeId, newState)
 	}
-
-	printAndClearStat(epoch)
 
 	epochDoneChan <- EpochResult{Epoch: epoch, FinishTask: finishCount}
 }
@@ -731,30 +582,18 @@ type TxIdSig struct {
 }
 
 func (node *Node) startTradingPhase(start TradeStart) {
-	simulateNetworkDelay(0)
 	node.tradingPhaseChan <- start
 }
 
-func (node *Node) deliverNewStateDirect(to int, newState State, consensusEpoch int) {
-	bytes := modeledBytes(newState)
-	simulateNetworkDelay(bytes)
-	nodesMap[to].setState(newState)
-	addConsensusStat(consensusEpoch, 1, bytes)
-}
-
-func (node *Node) sendNewState(ctx context.Context, to int, newState State, consensusEpoch int) {
-	bytes := modeledBytes(newState)
-	simulateNetworkDelay(bytes)
+func (node *Node) sendNewState(ctx context.Context, to int, newState State) {
 	select {
 	case <-ctx.Done():
 		return
 	case nodesMap[to].newStateChan <- newState:
-		addConsensusStat(consensusEpoch, 1, bytes)
 	default:
 		// Avoid blocking forever if a receiver is busy. setState is guarded and
 		// ignores stale epochs, so direct delivery is safe as a fallback.
 		nodesMap[to].setState(newState)
-		addConsensusStat(consensusEpoch, 1, bytes)
 	}
 }
 
@@ -858,7 +697,6 @@ func RunWithTarget(n, e int) {
 	makeTaskChan = make(chan TradeStart, totalEpochToRun+2)
 	epochDoneChan = make(chan EpochResult, totalEpochToRun+2)
 	nodesMap = make(map[int]*Node)
-	statsByEpoch = make(map[int]*Stat)
 	atomic.StoreInt64(&finishedTask, 0)
 
 	leaderId := leaderForEpoch(1)
@@ -967,7 +805,6 @@ func RunBenchmark(n, e int, totalTxPerEpoch int, epochs int, distType string, se
 	makeTaskChan = make(chan TradeStart, epochs+2)
 	epochDoneChan = make(chan EpochResult, epochs+2)
 	nodesMap = make(map[int]*Node)
-	statsByEpoch = make(map[int]*Stat)
 	atomic.StoreInt64(&finishedTask, 0)
 
 	leaderId := leaderForEpoch(1)

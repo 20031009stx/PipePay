@@ -4,7 +4,7 @@ PipePay pipelines off-chain payments and settlement in a multi-party payment cha
 
 ## Network model and message sizes
 
-The throughput evaluation uses a single-process Go simulator. Participants exchange typed values over Go channels. For a message of modeled size `B` bytes, the simulator adds a uniformly sampled propagation delay of 80–119 ms and a serialization delay of `floor(B / 2.5)` microseconds. The nominal rate of 20 Mbit/s determines the serialization term for each message, and the delays of concurrent messages overlap.
+The manuscript’s throughput experiments ran in a single-process Go simulator. Participants exchange typed values over Go channels. For a message of modeled size `B` bytes, the simulator adds a uniformly sampled propagation delay of 80–119 ms and a serialization delay of `floor(B / 2.5)` microseconds. The nominal rate of 20 Mbit/s determines the serialization term for each message, and the delays of concurrent messages overlap.
 
 The reported peak of approximately 35,000 TPS is the aggregate completion rate in this simulator. A single shared 20 Mbit/s link carrying all of those completions in one direction would have a budget of approximately 71.4 bytes per completion. The simulator applies its rate parameter to individual messages and records modeled payload lengths and completion counts. Physical-link utilization is an interface-level measurement outside this in-process setup.
 
