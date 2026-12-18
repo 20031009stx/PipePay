@@ -4,7 +4,7 @@ PipePay lets participants exchange signed payments for one epoch while the outgo
 
 ## Reproduce the evaluation
 
-The benchmark uses the Go standard library. The reported runs used Go 1.23.7 on Linux/amd64. Plotting requires Python 3.9+ and Matplotlib 3.6+. From the repository root, test the implementations and try a small two-epoch case.
+The benchmark uses the Go standard library. The reported runs used Go 1.23.7 on Linux/amd64 with an Intel Xeon Gold 5220R CPU at 2.20 GHz. Plotting requires Python 3.9+ and Matplotlib 3.6+. From the repository root, test the implementations and try a small two-epoch case.
 
 ```bash
 cd experiments/offchain
