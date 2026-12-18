@@ -1,30 +1,68 @@
 # PipePay
 
-PipePay pipelines off-chain payments and settlement in a multi-party payment channel. While the outgoing leader settles its epoch, participants exchange and sign payments for the next epoch. The incoming leader installs the updated balances and then processes settlement batches for its epoch. [Core Go implementation](experiments/offchain/PipePay/PipePay.go)
+PipePay lets participants exchange signed payments for one epoch while the outgoing leader settles the previous epoch. The [off-chain benchmark](experiments/offchain) compares four Go implementations in one discrete-event simulator. [Earlier source excerpts](experiments/legacy) are retained for reference. Use the benchmark below for the revised throughput and latency evaluation.
 
-## Network model and message sizes
+## Reproduce the evaluation
 
-The manuscript’s throughput experiments ran in a single-process Go simulator. Participants exchange typed values over Go channels. For a message of modeled size `B` bytes, the simulator adds a uniformly sampled propagation delay of 80–119 ms and a serialization delay of `floor(B / 2.5)` microseconds. The nominal rate of 20 Mbit/s determines the serialization term for each message, and the delays of concurrent messages overlap.
+The benchmark uses the Go standard library. The reported runs used Go 1.23.7 on Linux/amd64. Plotting requires Python 3.9+ and Matplotlib 3.6+. From the repository root, test the implementations and try a small two-epoch case.
 
-The reported peak of approximately 35,000 TPS is the aggregate completion rate in this simulator. A single shared 20 Mbit/s link carrying all of those completions in one direction would have a budget of approximately 71.4 bytes per completion. The simulator applies its rate parameter to individual messages and records modeled payload lengths and completion counts. Physical-link utilization is an interface-level measurement outside this in-process setup.
+```bash
+cd experiments/offchain
+go test ./...
+go vet ./...
+go run . -scheme all -dist uniform -n 6 -e 1 -total 12 -epochs 2
+```
 
-The delay calculation uses the length of the JSON encoding. A populated signature is 65 bytes before encoding and occupies 130 hexadecimal characters. The PipePay transaction metadata and timing fields are unexported and therefore omitted from the byte count, while the typed Go values still carry them.
+For the full matrix, use the paper script. It explicitly sets the workloads, seeds, repetitions and epochs. The generic CLI also supports other experiment sizes. Use a new output path for each invocation. The full run is compute-intensive because the program performs real signature checks and sends each modeled broadcast to its recipients.
 
-| PipePay message | Modeled payload |
-| --- | ---: |
-| Sender to receiver, with the sender's signature | 178 B |
-| Receiver to sender, with both signatures | 308 B |
-| Nonempty settlement batch of `k` countersigned transactions | `309k + 1` B |
+```bash
+./run_paper.sh results/throughput.csv
+python3 -m pip install 'matplotlib>=3.6'
+python3 paper.py results/throughput.csv --out results/paper
+```
 
-The bilateral exchange contributes 486 modeled bytes across both directions. Each receiver signs its settlement batch once and sends that signature separately from the transaction slice used for the delay calculation. The slice keeps both signatures on each transaction. The simulator uses uncompressed JSON. State handover and broadcasts carry additional, state-dependent payloads.
+The script writes a CSV and a companion JSONL file. The latter retains per-epoch counts, timestamps, CPU work, rejection reasons and message-class traffic. The analysis checks run status, grid coverage, host and build consistency, trace matching, count identities and throughput denominators. It produces both throughput figures and a summary CSV containing the latency, rejection and traffic statistics for every panel. The analysis expects the paper settings, complete runs, no link drops and matched sample counts. For exploratory settings, inspect the raw output and use the general plotter.
 
-## Hardware and workload
+```bash
+python3 plot_throughput.py results/throughput.csv --sweep nodes --metric receipt-p95 --out results/receipt.pdf
+python3 plot_throughput.py results/throughput.csv --sweep period --metric commit-p95 --out results/commit.pdf
+TRACE_CSV="$PWD/results/throughput.csv" go test ./sim -run TestReplayWorkloads -count=1 -v
+```
 
-The evaluation in the manuscript reports an Intel Xeon Gold 5220R CPU at 2.20 GHz.
+The optional replay test regenerates the offered payments and compares SHA-256 hashes without running protocol work. The published entry point is limited to throughput and latency. The original server executable also included an independent liquidity mode. Build hashes identify binaries within a campaign. CPU service times depend on machine performance and concurrent host activity, so reruns can produce different timings.
 
-The offered rates are 10,000, 20,000, and 40,000 transactions per second across all senders. A case with a trading window of `e` seconds allocates `offered rate × e` unit transfers. The uniform, Gaussian, and Poisson settings distribute this fixed total among the senders, whose transfers are then paced across the window.
+## Paired design
 
-- The participant sweep uses 20, 50, 100, 200, and 300 participants with a 30-second trading window.
-- The epoch-duration sweep uses 200 participants with trading windows of 2, 5, 10, 30, and 60 seconds.
+| Setting | Value |
+|---|---|
+| Participants at 30 s per window | 20, 50, 100, 200, 300 |
+| Window lengths at 200 participants | 2, 5, 10, 30, 60 s |
+| Aggregate offers per second of open window | 1,000, 3,000, 5,000 |
+| Sender allocation | Uniform, Gaussian, Poisson |
+| Replication | Seeds 1–5, once each, five epochs per run |
+| Link capacity and propagation | 20 Mbit/s per direction for each node pair, uniform integer delay of 80–119 ms |
+| Queue settings | One worker per node, 8,192 pending tasks for new work admission, 2 s maximum link wait, 120 s epoch drain limit |
 
-PipePay records the epoch completion count when the leader finishes updating the state. The simulator divides that count by the elapsed epoch time and averages those per-epoch TPS values.
+The (200, 30 s) intersection appears in both sweeps with identical run IDs. There are 9 unique size/window combinations × 3 loads × 3 allocations × 4 protocols × 5 seeds = 1,620 runs, 1,800 CSV rows and 405 distinct workloads. The regenerated traces use the same endpoints, unit amounts and offsets from the opening of each window for all four protocols. Only PipePay starts the next window while the previous one is settling. Protocols can therefore differ in elapsed time between window openings.
+
+For total volume N per window, every participant starts with 5N + 1 units. The current PipePay hub is excluded from both endpoint pools in all protocols. The generator spreads each sender's offers evenly with a random initial phase and selects a uniform eligible recipient other than the sender. Uniform weights split the fixed total as evenly as possible. With mean μ = N/(n−1), Gaussian weights use standard deviation max(0.5μ, 1), clipped at zero. The Poisson generator uses a rounded nonnegative normal approximation with variance μ when μ ≥ 30. Weights are normalized to a fixed total. These distributions describe sender shares, not interarrival times.
+
+## What counts as a commit
+
+| Prototype | Modeled work and stopping point |
+|---|---|
+| [PipePay](experiments/offchain/protocols/pipepay.go) | The receiver countersigns, submits staggered early batches and sends remaining records at close. The successor verifies and installs the signed checkpoint. |
+| [ScutumPay](experiments/offchain/protocols/scutum.go) | Two supervisors synchronize independent replicas. The primary sends status to each ordinary member and signed feedback to the endpoints. Commitment follows reconciliation and signed acknowledgements from the members. |
+| [Garou](experiments/offchain/protocols/garou.go) | Leader-issued signed IDs, reservations, bilateral signatures and per-member Merkle roots precede certificate verification by all participants. |
+| [HyperPay](experiments/offchain/protocols/hyperpay.go) | A stable committee of c = max(3, ceil(n/10)) processes checkpoints. Commitment requires floor((c−1)/3)+1 verifier votes following replay. Epoch completion also includes state dissemination. |
+
+These are normal paths in an established, fixed-membership channel. The timing excludes channel opening, application service delivery, failures, on-chain closing and RWA credit. All protocols share P-256 ECDSA and SHA-256. The simulator charges elapsed service time for local work to the relevant virtual worker and reconciles each checkpoint against independent accounting over unique commits.
+
+## Measurements
+
+* **Throughput** is the count of unique committed payments divided by virtual time from first opening to final epoch completion, including the final drain. Use `avg_tps`. The supplementary `mean_epoch_tps` averages epoch ratios and can count overlapping time twice.
+* **Latency** starts at the scheduled offer and ends at payer receipt verification, payee proof availability or off-chain commitment. Histograms round up to 1 ms through 10 s and 10 ms thereafter. P50, P95 and P99 are nearest-rank percentiles within each run. Average each percentile over seeds. Rejections have no commit sample. Off-chain commitment does not measure on-chain finality.
+* **Dispersion** uses the sample standard deviation of the five per-seed rates. Failed runs retain a reason and have blank throughput. A zero unresolved count at the end says nothing about earlier queue lengths.
+* **Traffic** counts uncompressed JSON bytes on every directed inter-node transmission, including separate copies of broadcasts and control traffic. Local delivery is free. A 64-byte signature occupies 88 Base64 characters. In the 300-participant, 30 s, 5,000/s case, possible field widths yield 223–232 bytes for the request and 309–318 for the countersigned reply. Each batch carries both signatures on each record plus the signed batch header and Merkle root. See the [wire-size test](experiments/offchain/protocols/wire_test.go).
+* **Network load** uses delivered payload bytes D and virtual run duration t. Report D/commits and 8D/(10⁶t) Mbit/s across all links. Divide the latter by 20n(n−1) to normalize by total modeled capacity. This includes idle links and any asynchronous deliveries logged after the checkpoint. It cannot measure a specific link's utilization or a host NIC. The simulator serializes messages in enqueue order per direction, then adds propagation. A wait of w ms at 20 Mbit/s corresponds to 2,500w bytes of work ahead. There is no shared interface limit.
+* **Pending payments at window close** can be inferred in selected uniform, zero-rejection PipePay cases. Each batch of payments for a window commits at a single checkpoint. If that checkpoint were pending at the next close, all payments offered in its first two seconds would have latency at least 2e−2 seconds. When those offers exceed 1% of the entire run and P99 is below that threshold, the preceding window has committed. The current window still awaits its checkpoint. The optional summary field is blank when this argument is insufficient. It describes application-level pending payments, not the CPU queue.
