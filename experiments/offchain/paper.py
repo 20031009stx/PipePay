@@ -7,14 +7,10 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-from plot_throughput import DISTRIBUTIONS, load_sweep, plt
+from matplotlib.ticker import MaxNLocator
 
-STYLES = {
-    "PipePay": ("#0072B2", "o", "-"),
-    "ScutumPay": ("#C24C00", "s", "--"),
-    "Garou": ("#008061", "^", "-."),
-    "HyperPay": ("#805499", "D", ":"),
-}
+from plot_throughput import DISTRIBUTIONS, SCHEMES, load_sweep, plt
+
 SWEEPS = {"nodes": [20, 50, 100, 200, 300], "period": [2, 5, 10, 30, 60]}
 RATES = {"light": 1000, "medium": 3000, "heavy": 5000}
 STAGES = ("receipt", "recipient", "commit")
@@ -105,53 +101,131 @@ def aggregate(paths):
           "Expected one build and host, 1,620 runs and 405 distinct matched traces")
     out = {}
     for sweep, xs in SWEEPS.items():
-        for dist, load, x, scheme in itertools.product(DISTRIBUTIONS, RATES.values(), xs, STYLES):
+        for dist, load, x, scheme in itertools.product(DISTRIBUTIONS, RATES.values(), xs, SCHEMES):
             n, e = (x, 30) if sweep == "nodes" else (200, x)
             key = sweep, dist, load, n, e, scheme
             group = groups[key]
             check(set(group) == set(range(1, 6)), f"Incomplete group {key}")
             out[key] = {k: statistics.mean(row[k] for row in group.values()) for k in group[1] if all(k in r for r in group.values())}
-            out[key]["sd_tps"] = statistics.stdev(row["tps"] for row in group.values())
+            for field in ["tps", *(f"{stage}_{q}_ms" for stage in STAGES for q in QUANTILES)]:
+                out[key]["sd_" + field] = statistics.stdev(row[field] for row in group.values())
     return out
 
 
-def plot(summary, sweep, folder):
+def setup_style():
+    plt.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["Times New Roman", "Liberation Serif", "STIXGeneral", "DejaVu Serif"],
+        "mathtext.fontset": "stix",
+        "pdf.fonttype": 42, "ps.fonttype": 42,
+        "font.size": 8, "axes.labelsize": 8, "xtick.labelsize": 7.3, "ytick.labelsize": 7.3,
+        "axes.linewidth": .6, "axes.axisbelow": True, "axes.grid": True,
+        "grid.linestyle": "--", "grid.color": "#aaaaaa", "grid.alpha": .72,
+        "grid.linewidth": .45, "xtick.direction": "in", "ytick.direction": "in",
+        "xtick.major.size": 2.4, "ytick.major.size": 2.4,
+        "xtick.major.width": .55, "ytick.major.width": .55,
+        "xtick.major.pad": 2.2, "ytick.major.pad": 2.2,
+        "legend.framealpha": 1, "legend.edgecolor": "black", "legend.fancybox": False,
+    })
+
+
+def draw_series(ax, scheme, xs, values, deviations, *, payer=False, duration=False):
+    color, marker = SCHEMES[scheme]
+    # At the payer, PipePay and HyperPay can have exactly equal quantiles.
+    # Outline the diamond so both markers remain visible at their true x,y.
+    ring = payer and scheme == "PipePay"
+    # ScutumPay and Garou often coincide over short windows.
+    size = 5.0 if duration and scheme == "ScutumPay" else 3.4
+    if duration and scheme == "Garou":
+        size = 2.9
+    if ring:
+        size = 4.6 if duration else 6
+    ax.errorbar(xs, values, yerr=deviations, fmt=marker, color=color,
+                linestyle="-" if not ring else "--", linewidth=.85, markersize=size,
+                markerfacecolor="none" if ring else color, markeredgewidth=.85 if ring else .5,
+                elinewidth=.65, capsize=1.65, capthick=.65, label=scheme, barsabove=True)
+
+
+def finish(fig, axes, output, legend_y):
+    # One boxed legend per figure keeps the data and error bars unobstructed.
+    handles, labels = axes[-1].get_legend_handles_labels()
+    legend = fig.legend([h.lines[0] for h in handles], labels, loc="upper center",
+                        bbox_to_anchor=(.514, legend_y), ncol=4, fontsize=8.6, borderpad=.28,
+                        borderaxespad=0, columnspacing=1.9, handlelength=2.3, handletextpad=.55)
+    legend.get_frame().set_linewidth(.6)
+    fig.savefig(output, metadata={"CreationDate": None, "Creator": "PipePay"})
+    plt.close(fig)
+
+
+def plot(summary, sweep, folder, latency=False):
     xs = SWEEPS[sweep]
-    plt.rcParams.update({"font.size": 8, "pdf.fonttype": 42, "axes.linewidth": .6,
-                         "axes.spines.top": False, "axes.spines.right": False})
-    fig, axes = plt.subplots(3, 3, sharex=True, sharey="row", figsize=(7.1, 4.12))
-    fig.subplots_adjust(left=.092, right=.948, top=.852, bottom=.114, wspace=.12, hspace=.20)
+    field = "commit_p95_ms" if latency else "tps"
+    scale = 1000 if latency else 1
+    prefix = "latency" if latency else "performance"
+    xlabel = "Number of nodes" if sweep == "nodes" else "Epoch duration (s)"
+    ylabel = "P95 latency (s)" if latency else "TPS"
+    fig, axes = plt.subplots(3, 3, sharey="row", figsize=(7.1, 4.22))
+    fig.subplots_adjust(left=.078, right=.991, top=.928, bottom=.128, wspace=.245, hspace=.50)
     for i, rate in enumerate(RATES.values()):
         for j, dist in enumerate(DISTRIBUTIONS):
             ax = axes[i, j]
-            ax.grid(axis="y", color="#d9dee4", lw=.5)
-            ax.tick_params(length=2.5, pad=3, labelsize=7.5)
-            if i == 0:
-                ax.set_title(dist.capitalize(), fontsize=9, weight="semibold", pad=5)
+            points = [(x, 30) if sweep == "nodes" else (200, x) for x in xs]
+            for name in SCHEMES:
+                rows = [summary[sweep, dist, rate, n, e, name] for n, e in points]
+                draw_series(ax, name, xs, [r[field] / scale for r in rows],
+                            [r["sd_" + field] / scale for r in rows],
+                            duration=latency and sweep == "period")
+            ax.tick_params(labelleft=True)
+            ax.set_xticks(xs)
+            ax.margins(x=.05, y=.12)
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=3))
             if j == 0:
-                ax.set_ylabel("Committed TPS", fontsize=7.5, labelpad=4)
-            if j == 2:
-                ax.text(1.04, .5, f"{rate:,} offered/s", rotation=-90, va="center",
-                        ha="left", transform=ax.transAxes, fontsize=8, weight="semibold")
-            if sweep == "period":
-                ax.set_xscale("log")
-                ax.minorticks_off()
-                ax.set_xlim(1.66, 72)
-            ax.set_xticks(xs, labels=xs)
-            ax.margins(x=.055, y=.12)
-            for name, (color, marker, style) in STYLES.items():
-                points = [(x, 30) if sweep == "nodes" else (200, x) for x in xs]
-                data = [summary[sweep, dist, rate, n, e, name] for n, e in points]
-                ax.errorbar(xs, [r["tps"] for r in data], yerr=[r["sd_tps"] for r in data],
-                            fmt=marker, linestyle=style, color=color, markerfacecolor="white",
-                            markersize=3.5, capsize=1.7, elinewidth=.75, linewidth=1.15,
-                            label=name, markeredgewidth=.9)
-    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=4,
-               fontsize=8.5, frameon=False, borderaxespad=.1, columnspacing=2.2)
-    fig.text(.53, .012, "Participants" if sweep == "nodes" else "Trading window (s, log scale)",
-             ha="center", fontsize=8.5)
-    fig.savefig(folder / f"performance_summary_{sweep}.pdf", metadata={"CreationDate": None})
-    plt.close(fig)
+                ax.set_ylabel(ylabel, labelpad=3)
+            panel = chr(ord("a") + 3*i + j)
+            ax.text(.5, -.217, f"({panel}) {dist.capitalize()}, {rate:,} offers/s",
+                    ha="center", va="top", fontsize=8.1, transform=ax.transAxes)
+        if latency and sweep == "period":
+            axes[i, 0].set_ylim(bottom=0)
+    fig.text(.532, .006, xlabel, ha="center", va="bottom", fontsize=8.6)
+    finish(fig, axes.flat, folder / f"{prefix}_summary_{sweep}.pdf", .994)
+
+
+def plot_stages(summary, folder, by_window=False):
+    fig, axes = plt.subplots(1, 3, figsize=(7.1, 2.04 if by_window else 1.76))
+    fig.subplots_adjust(left=.083, right=.991, top=.822, bottom=.325 if by_window else .232, wspace=.36)
+    labels = ("Payer receipt", "Payee proof", "Off-chain commitment")
+    xs = SWEEPS["period"] if by_window else range(len(QUANTILES))
+    for i, (ax, stage, label) in enumerate(zip(axes, STAGES, labels)):
+        scale = 1000 if stage == "commit" else 1
+        for scheme in SCHEMES:
+            if by_window:
+                data = [(summary["period", "uniform", 5000, 200, e, scheme], f"{stage}_p95_ms")
+                        for e in xs]
+            else:
+                row = summary["nodes", "uniform", 5000, 300, 30, scheme]
+                data = [(row, f"{stage}_{q}_ms") for q in QUANTILES]
+            draw_series(ax, scheme, xs, [row[k] / scale for row, k in data],
+                        [row["sd_" + k] / scale for row, k in data],
+                        payer=stage == "receipt", duration=by_window)
+        ax.set_xticks(xs, labels=xs if by_window else [q.upper() for q in QUANTILES])
+        metric = "P95 latency" if by_window else "Latency"
+        unit = "s" if scale == 1000 else "ms"
+        ax.set_ylabel(f"{metric} ({unit})", labelpad=2)
+        ax.margins(x=.066 if by_window else .105, y=.12)
+        if by_window and stage == "commit":
+            ax.set_ylim(bottom=0)
+        if stage != "commit":
+            ax.set_yscale("log")
+            ticks = [100, 200, 500, 1000, 2000, 5000]
+            ax.set_yticks(ticks, labels=[str(t) for t in ticks])
+            ax.set_ylim(80, 6500)
+            ax.minorticks_off()
+        ax.text(.5, -.215, f"({chr(97+i)}) {label}", ha="center",
+                va="top", fontsize=8.5, transform=ax.transAxes)
+    if by_window:
+        fig.text(.53, .014, "Epoch duration (s)", ha="center", va="bottom", fontsize=8.6)
+    filename = "latency_stages_period.pdf" if by_window else "latency_percentiles.pdf"
+    finish(fig, axes, folder / filename, .99)
 
 
 def main():
@@ -167,11 +241,15 @@ def main():
         writer.writerow(["experiment", "distribution", "offered_tps", "n", "e", "scheme", *columns])
         for key, row in summary.items():
             writer.writerow([*key, *(row.get(k, "") for k in columns)])
+    setup_style()
     for sweep in SWEEPS:
         plot(summary, sweep, args.out)
+        plot(summary, sweep, args.out, latency=True)
+    plot_stages(summary, args.out)
+    plot_stages(summary, args.out, by_window=True)
     print("Verified 1,620 unique runs. Shared sweep intersection counted once per panel.")
     print("Uniform 5,000/s, n=300, e=30 s")
-    for name in STYLES:
+    for name in SCHEMES:
         r = summary["nodes", "uniform", 5000, 300, 30, name]
         print(name, *(f"{k}={v:.4f}" for k, v in r.items()))
 
