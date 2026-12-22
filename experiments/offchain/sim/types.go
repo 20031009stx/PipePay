@@ -74,7 +74,30 @@ func (h *Hash) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func Digest(value any) Hash { return sha256.Sum256(Encode(value)) }
+// Digest accepts CanonicalBytes to bind a fixed-width contract encoding while
+// retaining the common JSON transport, SHA-256 and P-256 signing path.
+func Digest(value any) Hash {
+	if v, ok := value.(interface{ CanonicalBytes() []byte }); ok {
+		return sha256.Sum256(v.CanonicalBytes())
+	}
+	return sha256.Sum256(Encode(value))
+}
+
+// PublicKey returns the two padded coordinates in EIP-7951 order.
+func (e *Epoch) PublicKey(node int) [64]byte {
+	k := &e.engine.keys[node].PublicKey
+	var xy [64]byte
+	k.X.FillBytes(xy[:32])
+	k.Y.FillBytes(xy[32:])
+	return xy
+}
+
+func MerklePair(left, right Hash) Hash {
+	var pair [64]byte
+	copy(pair[:32], left[:])
+	copy(pair[32:], right[:])
+	return sha256.Sum256(pair[:])
+}
 
 // Merkle hashes adjacent leaves together and duplicates an odd last leaf.
 func Merkle(leaves []Hash) Hash {
@@ -88,10 +111,7 @@ func Merkle(leaves []Hash) Hash {
 			if j == len(level) {
 				j = i
 			}
-			var pair [64]byte
-			copy(pair[:32], level[i][:])
-			copy(pair[32:], level[j][:])
-			level[i/2] = sha256.Sum256(pair[:])
+			level[i/2] = MerklePair(level[i], level[j])
 		}
 		level = level[:(len(level)+1)/2]
 	}

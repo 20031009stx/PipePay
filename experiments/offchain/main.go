@@ -67,15 +67,15 @@ func run() error {
 	n := flag.Int("n", 200, "participants in a single configuration")
 	e := flag.Int("e", 30, "seconds per offered window in a single configuration")
 	total := flag.Int("total", 0, "offered payments per window in a single configuration")
-	loadTPS := flag.Int("load-tps", 0, "offered TPS in a single configuration (default 10000)")
-	flag.IntVar(&cfg.Epochs, "epochs", 10, "successive epochs per run")
+	loadTPS := flag.Int("load-tps", 0, "offered TPS in a single configuration (default 5000)")
+	flag.IntVar(&cfg.Epochs, "epochs", 5, "successive epochs per run")
 	flag.Int64Var(&cfg.Seed, "seed", 1, "first workload seed")
 	seeds := flag.Int("seeds", 1, "number of consecutive workload seeds per configuration (matrix default 10)")
 	repeats := flag.Int("repeats", 1, "runs per configuration and seed (matrix default 3)")
 	matrix := flag.String("matrix", "", "nodes, period, or all")
 	nodes := flag.String("nodes", "20,50,100,200,300", "node counts for the nodes sweep")
 	periods := flag.String("periods", "2,5,10,30,60", "windows for the period sweep")
-	matrixLoads := flag.String("matrix-loads", "light:10000,medium:20000,heavy:40000", "matrix workloads")
+	matrixLoads := flag.String("matrix-loads", "light:1000,medium:3000,heavy:5000", "matrix workloads")
 	out := flag.String("out", "", "new CSV output path; optional for single configurations")
 	raw := flag.String("raw", "", "new JSONL output path (default CSV path + .jsonl)")
 	flag.IntVar(&cfg.LinkMbps, "link-mbps", 20, "decimal Mbps per modeled link")
@@ -129,7 +129,7 @@ func run() error {
 			*out = "matrix_" + *matrix + ".csv"
 		}
 	} else if *total == 0 && *loadTPS == 0 {
-		loads[0].tps = 10000
+		loads[0].tps = 5000
 	}
 	if *out != "" && *raw == "" {
 		*raw = *out + ".jsonl"
